@@ -22,6 +22,20 @@ export function classifyRateDelivery(
   return d === 'pickup' ? 'pickup' : d === 'shipping' ? 'shipping' : 'unknown';
 }
 
+/**
+ * Whether a Checkout Session is one this store created. The Stripe account
+ * is shared with other services, whose Payment Links also fire
+ * checkout.session.completed here; every store checkout stamps matching
+ * reservation_id/public_id metadata, foreign links carry neither. Without
+ * this check a foreign payment became a phantom paid order plus a
+ * confirmation email.
+ */
+export function isOwnCheckoutSession(
+  metadata: Record<string, string> | null | undefined,
+): boolean {
+  return Boolean(metadata?.reservation_id) && metadata?.public_id === metadata?.reservation_id;
+}
+
 // Shipping details have moved across Stripe API versions (session.shipping_details
 // → session.collected_information.shipping_details); this is the shape we read.
 type ShippingDetails = {
@@ -153,6 +167,12 @@ export function createStripeProvider(
         event.type === 'checkout.session.async_payment_succeeded'
       ) {
         const session = event.data.object;
+
+        // Shared Stripe account: foreign Payment Links are acknowledged and
+        // ignored — no order, no email, and 200 so Stripe does not retry.
+        if (!isOwnCheckoutSession(session.metadata)) {
+          return { type: event.type };
+        }
 
         // Only record when actually settled: 'paid', or 'no_payment_required'
         // ($0 / 100%-off). 'unpaid' = pending async payment — wait for the
